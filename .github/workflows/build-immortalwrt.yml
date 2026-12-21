@@ -1,5 +1,5 @@
 # ============================================================
-#  ImmortalWrt 24.10 (openwrt-24.10 / 内核 6.6) — newifi-d2 构建（仅手动触发）
+#  OpenWrt 官方 25.12.7 (v25.12.7 / 内核 6.12.122) + 自编译组件 — newifi-d2 构建（仅手动触发）
 #  设计原则：
 #   1. 依赖一律走官方 feeds，不再手工克隆任何代理面板（避免同名包重复定义）
 #   2. 不克隆任何第三方源码（代理内核 = 构建期下载的 sing-box，DNS = MosDNS 去广告/DoH；
@@ -8,7 +8,7 @@
 #   4. 代理面是自研 LuCI 面板（服务 → sing-box），后端 /usr/libexec/singbox-ctl（沿用旧包名，零迁移成本）
 #   5. 全流程日志落盘 build.log，失败必留日志
 # ============================================================
-name: Build ImmortalWrt 24.10 for Newifi-D2
+name: Build OpenWrt 25.12.7 for Newifi-D2
 
 on:
   workflow_dispatch:
@@ -29,22 +29,19 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  REPO_URL: https://github.com/immortalwrt/immortalwrt
-  # ============ 分支说明（2026-11-22 第二次变更：回到 24.10）============
-  # 经历：先按要求升到 25.12（内核 6.12）验证 cake/SQM。结论：
-  #   · cake 确实可用（sch_cake/ifb 能加载）——但**不需要**靠升内核拿到；
-  #   · mt7603 的 2.4G AP 在 6.12 上**不发信标**：hostapd 报 AP-ENABLED、tx_packets 却近乎 0，
-  #     客户端完全扫不到，只有整机重初始化后才偶尔恢复。与上游 mt76 的 stuck-beacon 类问题
-  #     （openwrt/mt76 #809 / #874 / #1188）吻合，配置层面无法规避。
-  # 因此回退 openwrt-24.10（内核 6.6，2.4G 长期验证正常）。
-  # 关键：cake 不依赖内核版本 —— kmod-sched-core 的 KCONFIG 会带出 CONFIG_NET_CLS=y，
-  #       只要 .config 里保留 SQM 那套包，24.10 的内核同样能编入 NET_CLS，SQM 照样可用。
-  REPO_BRANCH: openwrt-24.10
+  # 官方 OpenWrt 最新稳定版 25.12.7（2026-12-20），ramips/mt7621，内核 6.12.122
+  #  · 6.12.122 已包含 6.6.163~165 的全部 TCP GRO 修复（解决 tcp4_gro_receive 告警）
+  #  · 官方 feeds 缺 mosdns / nft-fullcone：mosdns 第 5 步用 Go 自编译，
+  #    nft-fullcone 从 ImmortalWrt openwrt-25.12 移植（overlay/patches/fullcone）
+  #  · 官方 25.12.7 mt76 包缺 2026-11-27 上游 mt7603 dead-broadcast-recovery：
+  #    由 overlay/patches/mt76 补齐（修 2.4G AP 停止发信标/广播）
+  REPO_URL: https://github.com/openwrt/openwrt
+  REPO_BRANCH: v25.12.7
   CONFIG_FILE: newifi-d2.config
   TZ: Asia/Shanghai
   # d-team_newifi-d2 的 firmware 分区 = 0x1FB0000 = 33226752 字节
   MAX_FIRMWARE_SIZE: 33226752
-  CCACHE_DIR: /workdir/immortalwrt/.ccache
+  CCACHE_DIR: /workdir/openwrt/.ccache
   CCACHE_MAXSIZE: 2G
 
 jobs:
@@ -62,7 +59,7 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          # 释放 runner 空间（immortalwrt 全量构建约需 15~20GB）
+          # 释放 runner 空间（openwrt 全量构建约需 15~20GB）
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
                       /usr/local/share/powershell /usr/local/share/chromium \
                       /usr/share/swift /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
@@ -94,29 +91,50 @@ jobs:
           df -h / /workdir
 
       # ---------------------------------------------------------------
-      - name: 3. 克隆 ImmortalWrt 24.10
+      - name: 3. 克隆 OpenWrt 25.12.7
         working-directory: /workdir
         run: |
-          git clone --depth=1 -b "$REPO_BRANCH" "$REPO_URL" immortalwrt
-          ln -sfn /workdir/immortalwrt "$GITHUB_WORKSPACE/immortalwrt"
-          cd immortalwrt
+          git clone --depth=1 -b "$REPO_BRANCH" "$REPO_URL" openwrt
+          ln -sfn /workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
+          cd openwrt
           git log -1 --format='分支 %D | %h %s'
 
       # ---------------------------------------------------------------
-      - name: 4. 安装官方 feeds（MosDNS / dnsmasq / SQM 来自 feeds，代理内核不再来自 feeds）
+      - name: 4. 安装官方 feeds（dnsmasq / SQM 等来自 feeds；MosDNS 自编译；移植 fullcone/mt76 补丁）
         run: |
-          cd immortalwrt
+          cd openwrt
 
           # --- 官方 feeds（MosDNS / dnsmasq / SQM 全部由 feeds 提供）---
           cat > feeds.conf.default << 'EOF'
-          src-git packages https://github.com/immortalwrt/packages.git;openwrt-24.10
-          src-git luci https://github.com/immortalwrt/luci.git;openwrt-24.10
-          src-git routing https://github.com/openwrt/routing.git;openwrt-24.10
+          src-git packages https://github.com/openwrt/packages.git;openwrt-25.12
+          src-git luci https://github.com/openwrt/luci.git;openwrt-25.12
+          src-git routing https://github.com/openwrt/routing.git;openwrt-25.12
           EOF
 
           ./scripts/feeds update -a
           # 关键：必须是 -a。原脚本的 "-d default" 什么都没装
           ./scripts/feeds install -a
+
+          # ---------- 自编译/移植补丁：fullcone + mt76 (mt7603) ----------
+          # 1) fullcone：官方 OpenWrt 不含 nft-fullcone，这里移植 ImmortalWrt openwrt-25.12 的
+          #    kernel module 包 + nftables/libnftnl/firewall4 补丁（两边 nftables 1.1.6 /
+          #    libnftnl 1.3.1 / firewall4 版本一致，补丁可直接复用）。
+          rm -rf package/network/utils/fullconenat-nft
+          mkdir -p package/network/utils/fullconenat-nft/patches
+          cp -f "$GITHUB_WORKSPACE/overlay/patches/fullcone/fullconenat-nft/Makefile" package/network/utils/fullconenat-nft/Makefile
+          cp -f "$GITHUB_WORKSPACE/overlay/patches/fullcone/fullconenat-nft/patches/010-fix-build-with-kernel-6.12.patch" package/network/utils/fullconenat-nft/patches/
+          mkdir -p package/network/config/firewall4/patches package/network/utils/nftables/patches package/libs/libnftnl/patches
+          cp -f "$GITHUB_WORKSPACE/overlay/patches/fullcone/firewall4-fullcone.patch" package/network/config/firewall4/patches/001-firewall4-add-support-for-fullcone-nat.patch
+          cp -f "$GITHUB_WORKSPACE/overlay/patches/fullcone/nftables-fullcone.patch" package/network/utils/nftables/patches/004-nftables-add-fullcone-expression-support.patch
+          cp -f "$GITHUB_WORKSPACE/overlay/patches/fullcone/libnftnl-fullcone.patch" package/libs/libnftnl/patches/001-libnftnl-add-fullcone-expression-support.patch
+          # 补丁对应的 Makefile 配套改动（与 ImmortalWrt openwrt-25.12 完全一致）：
+          #   · firewall4 增加 +kmod-nft-fullcone 依赖
+          #   · libnftnl 增加 PKG_FIXUP:=autoreconf（新源文件需重生成 Makefile）
+          cp -f "$GITHUB_WORKSPACE/overlay/patches/fullcone/firewall4.Makefile" package/network/config/firewall4/Makefile
+          cp -f "$GITHUB_WORKSPACE/overlay/patches/fullcone/libnftnl.Makefile" package/libs/libnftnl/Makefile
+          # 2) mt76 mt7603 dead broadcast recovery：修复 2.4G AP 停止发信标/广播（上游 2026-11-27，
+          #    官方 25.12.7 mt76 包还没带；0900 先加 watchdog timeout 参数，0901 再加恢复逻辑）
+          cp -f "$GITHUB_WORKSPACE/overlay/patches/mt76/"*.patch package/kernel/mt76/patches/
 
           # ---------- 不再跨分支搬包 ----------
           # 以前会把 openwrt-25.12 的 sqm-scripts（1.7.2）整目录覆盖到 24.10 的 1.6.0 上。
@@ -148,7 +166,7 @@ jobs:
           echo "---- MosDNS / nft / sing-box 依赖预检 ----"
           DEP_MISS=0
           # sing-box 的 tproxy/redirect 依赖 nftables 的 tproxy/socket 内核模块
-          for p in mosdns nftables kmod-nft-tproxy kmod-nft-socket kmod-nft-nat \
+          for p in nftables kmod-nft-tproxy kmod-nft-socket kmod-nft-nat \
                    kmod-tun kmod-inet-diag kmod-sched-cake; do
             if [ -d "package/feeds/packages/$p" ] || [ -d "package/feeds/luci/$p" ] \
                || [ -d "package/$p" ] || [ -d "package/feeds/base/$p" ]; then
@@ -179,12 +197,7 @@ jobs:
           # 因此这里也没有"源码缺失 → 自动降级"的分支了。
 
           # --- 核心组件确认（代理内核 sing-box 由构建期下载，不在 feeds 里）---
-          DV=$(sed -n 's/^PKG_VERSION:=//p' package/feeds/packages/mosdns/Makefile 2>/dev/null)
-          if [ -z "$DV" ]; then
-            echo "::error::feeds 里找不到 mosdns 源码，构建中止"
-            exit 1
-          fi
-          echo "  · mosdns           : $DV（DNS 分流 + 去广告）"
+          echo "  · mosdns           : v5.3.4（自编译，见第 5 步）"
 
           # --- 同名包去重：一律以本地源码为准 ---
           rm -rf package/feeds/luci/luci-app-turboacc
@@ -198,7 +211,7 @@ jobs:
 
           # --- 源码完整性硬校验（MosDNS / SQM 绝不放过）---
           MISSING_SRC=0
-          for m in package/feeds/packages/mosdns package/feeds/packages/sqm-scripts; do
+          for m in package/feeds/packages/sqm-scripts; do
             if [ -f "$m/Makefile" ]; then
               echo "  ✅ $m"
             else
@@ -212,7 +225,7 @@ jobs:
       # ---------------------------------------------------------------
       - name: 5. 生成预置配置 (files/)
         run: |
-          cd immortalwrt
+          cd openwrt
           # 一次性把后面所有 cat > files/... 需要的目录都建好。
           # 教训（2026-11-14 CI 报错）：少了 files/etc/hotplug.d/usb 与 block 两个目录，
           # `cat > files/etc/hotplug.d/usb/50-usb-services` 直接报
@@ -2053,6 +2066,44 @@ jobs:
           strings files/usr/bin/sing-box 2>/dev/null | grep -m1 'with_quic' >/dev/null \
             && echo "  ✓ with_quic 在（hysteria2/tuic 可用）" \
             || echo "::warning::这个 sing-box 可能不含 with_quic，hysteria2 会不可用"
+
+          # ---- MosDNS v5.3.4：官方 OpenWrt feeds 没有这个包，用同一份 Go 工具链自编译 ----
+          # 编译入口是模块根包 github.com/IrineSistiana/mosdns/v5；失败再用上游发布的
+          # mipsle-softfloat 预编译 zip 兜底（也是静态 Go 二进制，不依赖 musl）。
+          MOSDNS_VER="v5.3.4"
+          _mok=0
+          if [ -x /tmp/gotk/bin/go ]; then
+            if ( export PATH=/tmp/gotk/bin:$PATH GOPATH=/tmp/gopath-mosdns \
+                      GOPROXY=https://proxy.golang.org,https://goproxy.cn,direct \
+                      GOSUMDB=off GOTOOLCHAIN=local \
+                      GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0
+                 go install -trimpath -ldflags "-s -w -buildid= -X main.version=$MOSDNS_VER" \
+                   "github.com/IrineSistiana/mosdns/v5@$MOSDNS_VER" ); then
+              _mcand=/tmp/gopath-mosdns/bin/linux_mipsle/mosdns
+              if [ -s "$_mcand" ] && [ "$(wc -c < "$_mcand")" -le 30000000 ]; then
+                cp -f "$_mcand" files/usr/bin/mosdns
+                _mok=1
+                echo "  ✓ mosdns $MOSDNS_VER 自编译成功 ← go$GO_VER ($(wc -c < files/usr/bin/mosdns) 字节)"
+              fi
+            fi
+          fi
+          if [ "$_mok" = "0" ]; then
+            _mzip="mosdns-linux-mipsle-softfloat.zip"
+            if curl -fsSL -m 300 "https://github.com/IrineSistiana/mosdns/releases/download/$MOSDNS_VER/$_mzip" -o /tmp/mosdns.zip 2>/dev/null; then
+              rm -rf /tmp/mosdns-pkg && mkdir -p /tmp/mosdns-pkg
+              if unzip -oq /tmp/mosdns.zip -d /tmp/mosdns-pkg 2>/dev/null; then
+                _mbin=$(find /tmp/mosdns-pkg -type f -name mosdns | head -n1)
+                if [ -n "$_mbin" ] && [ -s "$_mbin" ]; then
+                  cp -f "$_mbin" files/usr/bin/mosdns
+                  _mok=1
+                  echo "  ✓ mosdns $MOSDNS_VER 使用上游 mipsle-softfloat 预编译包 ($(wc -c < files/usr/bin/mosdns) 字节)"
+                fi
+              fi
+            fi
+          fi
+          [ "$_mok" = "1" ] || { echo "::error::mosdns 自编译与预编译回退都失败"; exit 1; }
+          chmod +x files/usr/bin/mosdns
+          echo "$MOSDNS_VER" > files/etc/mosdns-version
 
           # ---- 国内 CIDR（rule 模式"国内直连"用；不依赖 geoip.dat）----
           _cok=0
@@ -4817,16 +4868,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            /workdir/immortalwrt/.ccache
-            /workdir/immortalwrt/dl
-          key: ${{ runner.os }}-d2-v17-${{ hashFiles('newifi-d2.config', '.github/workflows/build-immortalwrt.yml') }}
+            /workdir/openwrt/.ccache
+            /workdir/openwrt/dl
+          key: ${{ runner.os }}-d2-openwrt-v18-${{ hashFiles('newifi-d2.config', '.github/workflows/build-immortalwrt.yml') }}
           restore-keys: |
-            ${{ runner.os }}-d2-v17-
+            ${{ runner.os }}-d2-openwrt-v18-
 
       # ---------------------------------------------------------------
       - name: 7. 应用 .config 并做依赖硬校验
         run: |
-          cd immortalwrt
+          cd openwrt
 
           # ---------- Go 工具链 ----------
           # MosDNS 是唯一需要 Go 工具链的运行时组件（sing-box 内核走构建期交叉编译，不用 feeds 的 Go）。
@@ -4836,7 +4887,7 @@ jobs:
           grep -n '^GO_DEFAULT_VERSION' feeds/packages/lang/golang/golang-values.mk \
             || echo "  （本分支无 GO_DEFAULT_VERSION，使用 golang 包自带版本）"
           ls -d feeds/packages/lang/golang/golang[0-9]* 2>/dev/null | sed 's/^/  可用版本: /' || true
-          echo "mosdns 版本   : $(sed -n 's/^PKG_VERSION:=//p' package/feeds/packages/mosdns/Makefile 2>/dev/null)"
+          echo "mosdns 版本   : v5.3.4（第 5 步自编译二进制）"
 
           # ---------- Go 模块缓存移出 dl（关键）----------
           # dl/ 会被 actions/cache 缓存。之前构建中断时把"残缺的模块目录"也存进了缓存，
@@ -4918,7 +4969,6 @@ jobs:
             echo "::error::缺 ca-bundle：MosDNS 的 DoH 会一直校验证书失败，只能退明文"
             MISSING=1
           fi
-          check CONFIG_PACKAGE_mosdns
           # 25.12.16 没有 Nftables/Iptables_Transparent_Proxy 开关（自己按 fw4+nftset 判断），
           # 也必须有中文翻译包，否则页面是英文
           # 语言开关：符号是 CONFIG_LUCI_LANG_<po 目录名>；25.12 的 LuCI 也只带 zh_Hans / zh_Hant。
@@ -5003,7 +5053,7 @@ jobs:
       # ---------------------------------------------------------------
       - name: 8. LAN 网段改为 192.168.2.1
         run: |
-          cd immortalwrt
+          cd openwrt
           GEN="package/base-files/files/bin/config_generate"
           if [ -f "$GEN" ]; then
             sed -i 's/192\.168\.1\.1/192.168.2.1/g' "$GEN"
@@ -5017,7 +5067,7 @@ jobs:
       # ---------------------------------------------------------------
       - name: 9. 预置 sing-box 域名分流名单（出厂即生效，不依赖运行时联网）
         run: |
-          cd immortalwrt
+          cd openwrt
           # 代理域名清单：sing-box 的 route 规则用 domain_suffix 匹配，一行一个纯域名，
           # 目标文件是 files/etc/singbox/proxy-domains.txt（singbox-ctl render 时读它）。
           # 这里只做一件事：把"上游清单常常滞后"的高频域名并进来。
@@ -5176,7 +5226,7 @@ jobs:
       # ---------------------------------------------------------------
       - name: 10. 下载源码包（失败重试；无进展立即中断并诊断）
         run: |
-          cd immortalwrt
+          cd openwrt
           # 只下载 .config 已选中的包所需源码：make download 按依赖图遍历，未选中的包不会下载
           export GIT_HTTP_LOW_SPEED_LIMIT=1000
           export GIT_HTTP_LOW_SPEED_TIME=60
@@ -5242,7 +5292,7 @@ jobs:
       - name: 11. 编译固件
         id: build
         run: |
-          cd immortalwrt
+          cd openwrt
           export CCACHE_DIR="$CCACHE_DIR"
           export CCACHE_MAXSIZE="$CCACHE_MAXSIZE"
           set -o pipefail
@@ -5251,7 +5301,7 @@ jobs:
           {
             echo "==== 构建环境 ===="
             echo "Go: $(sed -n 's/^GO_DEFAULT_VERSION:=//p' feeds/packages/lang/golang/golang-values.mk)"
-            echo "mosdns   : $(sed -n 's/^PKG_VERSION:=//p' package/feeds/packages/mosdns/Makefile)"
+            echo "mosdns   : v5.3.4 (self-compiled in step 5)"
             echo "===================="
           } >> build.log
 
@@ -5271,55 +5321,7 @@ jobs:
           fi
           echo "✅ host 工具与工具链就绪（$(ls staging_dir/host/bin/sed 2>/dev/null || echo '无 sed')）"
 
-          # ---- 阶段 1：单独预编 2 个代理侧组件（-j1 V=s）----
-          # 单包预编的价值：整机 -j 编译时 make 会把真实报错淹没，早失败几分钟就能定位。
-          # 这两个包都不依赖内核模块，所以不需要先编 target/linux。
-          GOVER=$(sed -n 's/^GO_DEFAULT_VERSION:=//p' feeds/packages/lang/golang/golang-values.mk)
-          echo "🔧 预编译 DNS 组件（Go ${GOVER:-feeds 默认} + mosdns）..."
-
-          try_build() {
-          make -j1 V=s "$1" 2>&1 | tee -a build.log
-          }
-
-          # Go 构建统一入口：遇到"模块缓存残缺"类错误，自动清空 GOMODCACHE 重试一次
-          # 典型报错：build constraints exclude all Go files / no required module provides package
-          go_build() {
-          _t="$1"; _n="$2"
-          try_build "$_t" && return 0
-          if grep -qE "build constraints exclude all Go files|no required module provides package" build.log; then
-          echo "::warning::${_n} 报 Go 模块缓存残缺，清空 /workdir/gomod 后重试一次"
-          rm -rf /workdir/gomod
-          mkdir -p /workdir/gomod
-          make "${_t%/compile}/clean" >/dev/null 2>&1 || true
-          try_build "$_t" && return 0
-          fi
-          return 1
-          }
-
-          die_with_log() {
-          echo "::error::$1 预编译失败（真实错误见下）"
-          echo "::group::📋 失败详情"
-          tail -n 80 build.log
-          echo "::endgroup::"
-          exit 1
-          }
-
-          # ① host Go 工具链（mosdns 从源码编译，必须有它）
-          GT="package/feeds/packages/golang${GOVER}/host/compile"
-          if [ -d "$(dirname "${GT%/compile}")" ]; then
-          echo "================ 预编 $GT ================"
-          try_build "$GT" || die_with_log "Go ${GOVER} 工具链"
-          else
-          echo "::warning::找不到 golang${GOVER} 目录，跳过工具链预编"
-          fi
-
-          # ② mosdns（唯一从源码编译的 Go 运行时组件）
-          echo "================ 预编 mosdns ================"
-          go_build "package/feeds/packages/mosdns/compile" "mosdns" || die_with_log "mosdns"
-
-          # ③ 代理内核 sing-box 是构建期下载的预编译二进制（见第 5 步），不在这里预编
-
-          echo "✅ DNS 组件预编译通过"
+          # 注：mosdns / sing-box 已改为第 5 步自编译二进制，不再需要 feeds 的 Go 工具链预编。
 
           build_once() {
             RC=0
@@ -5396,7 +5398,7 @@ jobs:
         id: audit
         if: steps.build.outcome == 'success'
         run: |
-          cd immortalwrt
+          cd openwrt
 
           # ================= 审计脚本（可重复调用）=================
           # 退出码：0=通过  1=有缺失（可补齐）  2=致命（无产物）
@@ -5448,7 +5450,7 @@ jobs:
             printf '::warning::未找到内核 .config，跳过整形能力校验\n'
           fi
 
-          MUST="mosdns dnsmasq-full luci-app-ksmbd ksmbd-server p910nd zram-swap luci-compat \
+          MUST="dnsmasq-full luci-app-ksmbd ksmbd-server p910nd zram-swap luci-compat \
                 kmod-sched-core kmod-sched-cake kmod-ifb tc-full sqm-scripts luci-app-sqm"
 
           echo "---- 软件包 ----"
@@ -5608,7 +5610,7 @@ jobs:
                 else
                   echo "      feeds : 不存在（包名拼错 / 未加入 feeds / 源码未克隆）"
                 fi
-                _ipk=$(find bin/packages -name "${p}_*.ipk" 2>/dev/null | head -n1)
+                _ipk=$(find bin/packages \( -name "${p}_*.ipk" -o -name "${p}-*.apk" \) 2>/dev/null | head -n1)
                 if [ -n "$_ipk" ]; then
                   echo "      ipk   : $_ipk"
                 else
@@ -5739,10 +5741,10 @@ jobs:
 
           # ================= 版本快照（本次构建到底用了哪些版本）=================
           {
-            echo "# ImmortalWrt 24.10 for Newifi-D2 — 构建版本快照"
+            echo "# OpenWrt 25.12.7 for Newifi-D2 — 构建版本快照"
             echo ""
             echo "构建时间 : $(date -u +'%Y-%m-%d %H:%M UTC')"
-            echo "源码分支 : openwrt-24.10 @ $(git -C ../../../.. log -1 --format='%h %cd' --date=format:'%Y-%m-%d')"
+            echo "源码分支 : v25.12.7 @ $(git -C ../../../.. log -1 --format='%h %cd' --date=format:'%Y-%m-%d')"
             echo "固件体积 : ${SIZE_MB} MiB / ${LIMIT_MB} MiB"
             echo "包总数   : ${PKG_COUNT}"
             echo ""
@@ -5772,7 +5774,7 @@ jobs:
             echo "<details><summary>本次构建的组件版本</summary>"
             echo ""
             echo '```'
-            echo "源码: openwrt-24.10 @ $(git -C ../../../.. log -1 --format='%h %cd' --date=format:'%Y-%m-%d')"
+            echo "源码: v25.12.7 @ $(git -C ../../../.. log -1 --format='%h %cd' --date=format:'%Y-%m-%d')"
             grep -E '^(mosdns|dnsmasq-full|sqm-scripts) ' \
                  "$(ls -1 *.manifest | head -n1)" | sort
             echo '```'
@@ -5789,7 +5791,7 @@ jobs:
         if: steps.audit.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: immortalwrt-d2-${{ env.TAG_DATE }}
+          name: openwrt-d2-${{ env.TAG_DATE }}
           path: |
             ${{ env.FIRMWARE_DIR }}/*sysupgrade.bin
             ${{ env.FIRMWARE_DIR }}/sha256sums.txt
@@ -5821,9 +5823,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: D2-${{ env.TAG_DATE }}-r${{ github.run_number }}
-          name: ImmortalWrt 24.10 for Newifi-D2 [${{ env.TAG_DATE }}]
+          name: OpenWrt 25.12.7 for Newifi-D2 [${{ env.TAG_DATE }}]
           body: |
-            ## ImmortalWrt 24.10 · Newifi-D2
+            ## OpenWrt 25.12.7 · Newifi-D2
 
             > **冻结版本，完全不自动**：软件版本锁定在编译时，**不自升级**；规则（gfwlist /
             > chnroute）与广告清单一律在构建时打进镜像，运行时**不联网下载、不自动更新、不自动重启**。
@@ -5831,7 +5833,7 @@ jobs:
             > 每个「设置 → 订阅自动更新」都能关掉（订阅列表为空时不会联网）。
             >
             > 本仓库已**关闭定时构建**：要新固件就手动 Actions → Run workflow，源码取
-            > `openwrt-24.10` / feeds / 第三方 `main` 的最新提交。
+            > `v25.12.7` / OpenWrt 官方 feeds / 本仓库自编译与补丁的最新提交。
 
             默认管理地址 **192.168.2.1** · 无 root 密码（首次登录请自行设置）
 
@@ -5932,8 +5934,8 @@ jobs:
         with:
           name: build-logs-${{ github.run_number }}
           path: |
-            immortalwrt/build.log
-            immortalwrt/defconfig.log
-            immortalwrt/.config
+            openwrt/build.log
+            openwrt/defconfig.log
+            openwrt/.config
           if-no-files-found: warn
           retention-days: 7
