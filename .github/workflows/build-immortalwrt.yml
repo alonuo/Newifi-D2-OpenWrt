@@ -1998,7 +1998,7 @@ jobs:
           #     → 直接 Illegal instruction。这是 ABI 不匹配，不是"CPU 不支持"。
           #   · 用官方 Go 交叉编译并显式 GOMIPS=softfloat，编出的 42.7MB 二进制能正常跑：
           #     实测 version / check（1.12 生成的配置直接兼容）/ TCP 代理出网 全部 OK。
-          #   · 体积代价实测（xz -9 ≈ squashfs）：1.14.4 raw 41728KB → 7954KB；tiny 1.12.22 raw
+          #   · 体积代价实测（xz -9 ≈ squashfs）：1.14.x raw 41728KB → 7954KB；tiny 1.12.22 raw
           #     31145KB → 6162KB —— 只差 1.8MB（此前按 gzip 比例估成"多 3MB"，是高估）。
           #     参照：25.12 实机镜像 squashfs 24.8MB/可用约 29MB，删掉 xray-core(33.5MB raw)
           #     换 sing-box(42.7MB raw) 净多约 1.3MB，余量约 3MB，装得下。
@@ -2006,7 +2006,7 @@ jobs:
           # ★ UDP 走 tproxy 不通与版本无关（1.12 与 1.14 都是 origdst 丢地址 → 目标变成 LAN IP），
           #   要代理 UDP 只能用 TUN 模式，别把锅算到版本头上。
           mkdir -p files/usr/bin files/etc/singbox-lite files/etc/singbox
-          SB_VER="v1.14.4"
+          SB_VER="v1.14.10"
           GO_VER="1.26.11"
           SB_TAGS="with_quic,with_utls"     # hysteria2/tuic 要 with_quic；Reality 要 with_utls
           _sok=0
@@ -5848,7 +5848,7 @@ jobs:
             - 历史 Release 一律不删，都是可回退点。
 
             ### 内置组件
-            - **sing-box 1.14.4**（服务 → sing-box，自研面板）：节点列表 / 订阅导入（v2ray、Clash、
+            - **sing-box 1.14.10**（服务 → sing-box，自研面板）：节点列表 / 订阅导入（v2ray、Clash、
               sing-box·Xray JSON、纯 URI 全格式）/ 节点测活 / 模式切换 / 一键测试 都在页面里；
               内核为构建期交叉编译的 mipsle **softfloat** 二进制（`with_quic` + `with_utls`，
               hysteria2 / Reality 可用），编译失败自动回退 OpenWrt 官方 tiny 1.12.22；
